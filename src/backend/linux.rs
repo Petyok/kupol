@@ -174,6 +174,19 @@ enum HyprlandTarget {
     DmsLauncher,
 }
 
+/// An active fcitx5 engine retypes key codes in its own layout, which garbles text and
+/// shortcuts. Turn it off for the focused window. Inactive, it passes keys through.
+async fn bypass_input_method() -> Result<()> {
+    if executable("fcitx5-remote").is_some()
+        && run("fcitx5-remote", &[])
+            .await
+            .is_ok_and(|state| state == "2")
+    {
+        run("fcitx5-remote", &["-c"]).await?;
+    }
+    Ok(())
+}
+
 async fn launcher_status() -> Result<Value> {
     let data = run("dms", &["ipc", "call", "island", "status"]).await?;
     Ok(serde_json::from_str(&data)?)
@@ -1112,6 +1125,9 @@ impl Linux {
             if let Some(target) = target {
                 target.check().await?;
             }
+            if self.hyprland() && (!mods.is_empty() || !self.modifiers.is_empty()) {
+                bypass_input_method().await?;
+            }
             if virtual_input {
                 return self
                     .send_device_input(
@@ -1184,19 +1200,12 @@ impl Linux {
         // wtype assigns temporary codes starting at KEY_1. XWayland can read
         // "Yes" as "123", and Chromium can treat codes 14/15 as Backspace/Tab.
         const BATCH: usize = 40;
+        bypass_input_method().await?;
         let printable = text.bytes().all(|b| matches!(b, b' '..=b'~'));
-        if printable && self.use_virtual_input().await {
+        let xwayland = matches!(target, HyprlandTarget::XWayland { .. });
+        let virtual_input = (printable || !xwayland) && self.use_virtual_input().await;
+        if virtual_input {
             sleep(Duration::from_millis(45)).await;
-            for i in 0..text.len() {
-                if i % BATCH == 0 {
-                    target.check().await?;
-                }
-                let (code, shifted) =
-                    keys::key(&text[i..=i]).context("Unsupported printable key")?;
-                self.send_device_input(json!({"op":"press","code":code,"mods":u32::from(shifted)}))
-                    .await?;
-            }
-            return Ok(());
         }
         #[cfg(target_os = "linux")]
         if let HyprlandTarget::XWayland { pid, .. } = *target {
@@ -1228,17 +1237,29 @@ impl Linux {
             wtype || printable && executable("ydotool").is_some(),
             "Hyprland needs freefall-wayland or ydotoold for ASCII text and wtype for native Wayland Unicode text"
         );
-        // Limit each wtype keymap to codes 2..=13.
-        let limit = if wtype { 12 } else { BATCH };
         while !text.is_empty() {
+            // wtype reloads a keymap per call. Use it only for characters the persistent
+            // keyboard lacks, and limit each keymap to codes 1..=13.
+            let direct = |c: char| virtual_input && keys::text_key(c).is_some();
+            let fast = text.starts_with(direct);
+            let limit = if wtype && !fast { 12 } else { BATCH };
             let end = text
                 .char_indices()
-                .nth(limit)
-                .map_or(text.len(), |(i, _)| i);
+                .enumerate()
+                .find(|&(n, (_, c))| n == limit || direct(c) != fast)
+                .map_or(text.len(), |(_, (i, _))| i);
             let (part, tail) = text.split_at(end);
             target.check().await?;
-            if wtype {
-                run("wtype", &["-s", "45", "--", part]).await?;
+            if fast {
+                for ch in part.chars() {
+                    let (code, mods) = keys::text_key(ch).context("Unsupported text key")?;
+                    self.send_device_input(json!({"op":"press","code":code,"mods":mods}))
+                        .await?;
+                }
+            } else if wtype {
+                // wtype gives its first key the Escape code, so that character can get lost.
+                // Spend the code on a key no app reacts to; a lone Shift can switch the language.
+                run("wtype", &["-s", "45", "-k", "VoidSymbol", "--", part]).await?;
             } else {
                 self.ydotool_type(part).await?;
             }

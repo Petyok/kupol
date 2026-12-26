@@ -47,6 +47,7 @@ use android::Android;
 pub use capture::{Capture, OutputTransform};
 use capture::{Compositor, Monitor, Source, current_compositor};
 use ios::{Ios, IosCapture};
+pub use keys::text_key;
 use linux::Linux;
 use webos::{Webos, WebosCapture, WebosClient, WebosConfig};
 use windows::Windows;

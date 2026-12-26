@@ -46,11 +46,62 @@ mod wayland {
     };
 
     // Keep Ctrl+Alt+Fn as function keys instead of requesting a console switch.
+    // Russian and typography sit on the AltGr levels of the US layout: a second layout would
+    // make Hyprland announce a language switch per letter. keys::text_key holds the same table.
     const KEYMAP: &std::ffi::CStr = cr#"xkb_keymap {
     xkb_keycodes { include "evdev+aliases(qwerty)" };
     xkb_types { include "complete" };
     xkb_compatibility { include "complete" };
-    xkb_symbols { include "pc+us+inet(evdev)+srvr_ctrl(no_srvr_keys)" };
+    xkb_symbols {
+        include "pc+us+inet(evdev)+srvr_ctrl(no_srvr_keys)"
+        key.type = "FOUR_LEVEL";
+        key <AE01> { [ 1, exclam, emdash, nobreakspace ] };
+        key <AE02> { [ 2, at, endash, U20BD ] };
+        key <AE03> { [ 3, numbersign, guillemotleft, EuroSign ] };
+        key <AE04> { [ 4, dollar, guillemotright, degree ] };
+        key <AE05> { [ 5, percent, ellipsis, multiply ] };
+        key <AE06> { [ 6, asciicircum, numerosign, NoSymbol ] };
+        key <AE07> { [ 7, ampersand, doublelowquotemark, NoSymbol ] };
+        key <AE08> { [ 8, asterisk, leftdoublequotemark, NoSymbol ] };
+        key <AE09> { [ 9, parenleft, rightdoublequotemark, NoSymbol ] };
+        key <AE10> { [ 0, parenright, leftsinglequotemark, NoSymbol ] };
+        key <AE11> { [ minus, underscore, rightsinglequotemark, NoSymbol ] };
+        key <AE12> { [ equal, plus, enfilledcircbullet, NoSymbol ] };
+        key <TLDE> { [ grave, asciitilde, Cyrillic_io, Cyrillic_IO ] };
+        key <AD11> { [ bracketleft, braceleft, Cyrillic_ha, Cyrillic_HA ] };
+        key <AD12> { [ bracketright, braceright, Cyrillic_hardsign, Cyrillic_HARDSIGN ] };
+        key <AC10> { [ semicolon, colon, Cyrillic_zhe, Cyrillic_ZHE ] };
+        key <AC11> { [ apostrophe, quotedbl, Cyrillic_e, Cyrillic_E ] };
+        key <AB08> { [ comma, less, Cyrillic_be, Cyrillic_BE ] };
+        key <AB09> { [ period, greater, Cyrillic_yu, Cyrillic_YU ] };
+        key.type = "FOUR_LEVEL_ALPHABETIC";
+        key <AD01> { [ q, Q, Cyrillic_shorti, Cyrillic_SHORTI ] };
+        key <AD02> { [ w, W, Cyrillic_tse, Cyrillic_TSE ] };
+        key <AD03> { [ e, E, Cyrillic_u, Cyrillic_U ] };
+        key <AD04> { [ r, R, Cyrillic_ka, Cyrillic_KA ] };
+        key <AD05> { [ t, T, Cyrillic_ie, Cyrillic_IE ] };
+        key <AD06> { [ y, Y, Cyrillic_en, Cyrillic_EN ] };
+        key <AD07> { [ u, U, Cyrillic_ghe, Cyrillic_GHE ] };
+        key <AD08> { [ i, I, Cyrillic_sha, Cyrillic_SHA ] };
+        key <AD09> { [ o, O, Cyrillic_shcha, Cyrillic_SHCHA ] };
+        key <AD10> { [ p, P, Cyrillic_ze, Cyrillic_ZE ] };
+        key <AC01> { [ a, A, Cyrillic_ef, Cyrillic_EF ] };
+        key <AC02> { [ s, S, Cyrillic_yeru, Cyrillic_YERU ] };
+        key <AC03> { [ d, D, Cyrillic_ve, Cyrillic_VE ] };
+        key <AC04> { [ f, F, Cyrillic_a, Cyrillic_A ] };
+        key <AC05> { [ g, G, Cyrillic_pe, Cyrillic_PE ] };
+        key <AC06> { [ h, H, Cyrillic_er, Cyrillic_ER ] };
+        key <AC07> { [ j, J, Cyrillic_o, Cyrillic_O ] };
+        key <AC08> { [ k, K, Cyrillic_el, Cyrillic_EL ] };
+        key <AC09> { [ l, L, Cyrillic_de, Cyrillic_DE ] };
+        key <AB01> { [ z, Z, Cyrillic_ya, Cyrillic_YA ] };
+        key <AB02> { [ x, X, Cyrillic_che, Cyrillic_CHE ] };
+        key <AB03> { [ c, C, Cyrillic_es, Cyrillic_ES ] };
+        key <AB04> { [ v, V, Cyrillic_em, Cyrillic_EM ] };
+        key <AB05> { [ b, B, Cyrillic_i, Cyrillic_I ] };
+        key <AB06> { [ n, N, Cyrillic_te, Cyrillic_TE ] };
+        key <AB07> { [ m, M, Cyrillic_softsign, Cyrillic_SOFTSIGN ] };
+    };
 };"#;
 
     #[derive(Default)]
@@ -683,6 +734,33 @@ mod wayland {
             (120, 80, 120, 80)
         );
         Ok(())
+    }
+
+    #[test]
+    fn keymap_types_every_supported_character() {
+        use xkbcommon::xkb;
+
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let map = xkb::Keymap::new_from_string(
+            &context,
+            KEYMAP.to_str().unwrap().to_owned(),
+            xkb::KEYMAP_FORMAT_TEXT_V1,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .unwrap();
+        let mut state = xkb::State::new(&map);
+        for ch in (' '..='~')
+            .chain('А'..='я')
+            .chain("Ёё—–«»…№„“”‘’•\u{a0}₽€°×".chars())
+        {
+            let (code, mods) = freefall::backend::text_key(ch).unwrap();
+            state.update_mask(mods, 0, 0, 0, 0, 0);
+            assert_eq!(
+                state.key_get_utf8(xkb::Keycode::new(code + 8)),
+                ch.to_string()
+            );
+        }
+        assert_eq!(freefall::backend::text_key('é'), None);
     }
 
     #[test]

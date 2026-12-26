@@ -258,6 +258,29 @@ pub fn key(name: &str) -> Option<(u32, bool)> {
     Some((code, false))
 }
 
+/// Key code and modifier mask of a character in freefall-wayland's keymap.
+pub fn text_key(ch: char) -> Option<(u32, u32)> {
+    const ALTGR: u32 = 128;
+    if matches!(ch, ' '..='~') {
+        return key(ch.encode_utf8(&mut [0; 4])).map(|(code, shifted)| (code, shifted.into()));
+    }
+    [
+        (2, 0, "—–«»…№„“”‘’•"),
+        (2, 1, "\u{a0}₽€°×"),
+        (16, 0, "йцукенгшщзхъ"),
+        (16, 1, "ЙЦУКЕНГШЩЗХЪ"),
+        (30, 0, "фывапролджэё"),
+        (30, 1, "ФЫВАПРОЛДЖЭЁ"),
+        (44, 0, "ячсмитьбю"),
+        (44, 1, "ЯЧСМИТЬБЮ"),
+    ]
+    .into_iter()
+    .find_map(|(first, shift, keys)| {
+        let index = keys.chars().position(|c| c == ch)?;
+        Some((first + index as u32, ALTGR | shift))
+    })
+}
+
 pub fn wtype_key(key: &str) -> String {
     let lower = key.to_ascii_lowercase();
     match lower.as_str() {
