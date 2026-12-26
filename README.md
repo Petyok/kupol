@@ -1,3 +1,11 @@
+> **Kupol** is a fork of [Freefall](https://github.com/colonelpanic8/freefall) 0.18.1 by Ivan Malison. The commands are still called `freefall`. What differs:
+>
+> - On Hyprland, Russian and common symbols (— « » № …) are typed through the same virtual keyboard as English. Before, `wtype` typed them 12 characters at a time: slow, and every piece switched the keyboard layout.
+> - An active fcitx5 input method is turned off in the focused window before typing, so it cannot garble text and shortcuts.
+> - `contrib/kozyrek` has a launcher for the [Kozyrek](https://github.com/Petyok/kozyrek) bar.
+>
+> There are no builds here: the downloads and install commands below give you upstream Freefall, without these changes. Build with `cargo build --release --locked --bins`.
+
 <div align="center">
 
 <picture>

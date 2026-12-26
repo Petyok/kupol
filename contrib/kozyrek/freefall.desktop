@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=Freefall
+GenericName=Skydive Desktop Client
+Comment=Control your computer by voice or text in Kozyrek
+Exec=qs -c kozyrek ipc call skydive open
+Icon=freefall
+Terminal=false
+Categories=Utility;
+Keywords=skydive;webrtc;overlay;screen;assistant;kozyrek;
+StartupNotify=false
+Actions=standalone;demo;
+
+[Desktop Action standalone]
+Name=Open Standalone Controls
+Exec=freefall --mode linux --bar
+
+[Desktop Action demo]
+Name=Test Overlay (Demo)
+Exec=freefall --mode linux --demo
