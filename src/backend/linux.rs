@@ -167,11 +167,12 @@ enum HyprlandInput {
     Ydotool,
 }
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 enum HyprlandTarget {
     Wayland(u64),
     XWayland { address: u64, pid: u32 },
     DmsLauncher,
+    Launcher,
 }
 
 /// An active fcitx5 engine retypes key codes in its own layout, which garbles text and
@@ -219,6 +220,7 @@ impl HyprlandTarget {
     async fn check(&self) -> Result<()> {
         let focused = match self {
             Self::DmsLauncher => launcher_status().await?["launcherInputFocused"] == true,
+            Self::Launcher => bail!("Launcher target must be checked via check_target"),
             _ => Self::active().await? == *self,
         };
         ensure!(focused, "Hyprland keyboard focus changed");
@@ -1123,7 +1125,7 @@ impl Linux {
                 || self.hyprland() && (code == keys::KEY_LEFTMETA || ctrl_alt_fn)
                 || shortcut && self.use_virtual_input().await;
             if let Some(target) = target {
-                target.check().await?;
+                self.check_target(target).await?;
             }
             if self.hyprland() && (!mods.is_empty() || !self.modifiers.is_empty()) {
                 bypass_input_method().await?;
@@ -1180,7 +1182,31 @@ impl Linux {
         Ok(())
     }
 
-    async fn text_target(&self) -> Result<Option<HyprlandTarget>> {
+    fn launcher_running(&mut self) -> Result<bool> {
+        let Some(launcher) = &mut self.launcher else {
+            return Ok(false);
+        };
+        if launcher.try_wait()?.is_none() {
+            return Ok(true);
+        }
+        self.launcher = None;
+        Ok(false)
+    }
+
+    async fn check_target(&mut self, target: &HyprlandTarget) -> Result<()> {
+        match target {
+            HyprlandTarget::Launcher => {
+                ensure!(
+                    self.launcher_running()?,
+                    "Launcher closed during text input"
+                );
+                Ok(())
+            }
+            _ => target.check().await,
+        }
+    }
+
+    async fn text_target(&mut self) -> Result<Option<HyprlandTarget>> {
         if !cfg!(target_os = "linux") || !self.hyprland() || self.portal_scoped() {
             return Ok(None);
         }
@@ -1192,6 +1218,9 @@ impl Linux {
         if self.dms {
             self.wait_for_launcher(false).await?;
             return Ok(Some(HyprlandTarget::DmsLauncher));
+        }
+        if self.launcher_running()? {
+            return Ok(Some(HyprlandTarget::Launcher));
         }
         Ok(Some(HyprlandTarget::active().await?))
     }
@@ -1208,12 +1237,14 @@ impl Linux {
             sleep(Duration::from_millis(45)).await;
         }
         #[cfg(target_os = "linux")]
-        if let HyprlandTarget::XWayland { pid, .. } = *target {
+        if !virtual_input
+            && let HyprlandTarget::XWayland { pid, .. } = *target
+        {
             // Verify the X server is targeting the same client before typing.
             let mut chars = text.chars().peekable();
             while chars.peek().is_some() {
                 let owned: String = chars.by_ref().take(BATCH).collect();
-                target.check().await?;
+                self.check_target(target).await?;
                 self.enigo_input(X11Action::Keyboard, move |enigo| {
                     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
                     let (conn, _) = x11rb::connect(None)?;
@@ -1232,9 +1263,10 @@ impl Linux {
             }
             return Ok(());
         }
+        let all_direct = virtual_input && text.chars().all(|c| keys::text_key(c).is_some());
         let wtype = executable("wtype").is_some();
         ensure!(
-            wtype || printable && executable("ydotool").is_some(),
+            all_direct || wtype || printable && executable("ydotool").is_some(),
             "Hyprland needs freefall-wayland or ydotoold for ASCII text and wtype for native Wayland Unicode text"
         );
         while !text.is_empty() {
@@ -1249,7 +1281,7 @@ impl Linux {
                 .find(|&(n, (_, c))| n == limit || direct(c) != fast)
                 .map_or(text.len(), |(_, (i, _))| i);
             let (part, tail) = text.split_at(end);
-            target.check().await?;
+            self.check_target(target).await?;
             if fast {
                 for ch in part.chars() {
                     let (code, mods) = keys::text_key(ch).context("Unsupported text key")?;
@@ -1330,6 +1362,10 @@ impl Linux {
         for chunk in text.split_inclusive(['\n', '\t']) {
             ensure!(
                 self.dms || target != Some(HyprlandTarget::DmsLauncher),
+                "Launcher closed during text input"
+            );
+            ensure!(
+                target != Some(HyprlandTarget::Launcher) || self.launcher_running()?,
                 "Launcher closed during text input"
             );
             let part = chunk.trim_end_matches(['\n', '\t']);
@@ -2476,6 +2512,64 @@ mod display_tests {
                         "wtype -s 45 -- generic\n",
                     )
                 );
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    fn hyprland_xwayland_ascii_and_launcher_cyrillic_use_virtual_keyboard() -> Result<()> {
+        isolated_on(
+            "backend::linux::display_tests::hyprland_xwayland_ascii_and_launcher_cyrillic_use_virtual_keyboard",
+            "HYPRLAND_INSTANCE_SIGNATURE",
+            async {
+                wayland_worker()?;
+                fs::remove_file("wtype")?;
+                fs::write("active", r#"{"address":"0x1","xwayland":true,"pid":1234}"#)?;
+
+                let (mut linux, _) =
+                    Linux::new(Monitor::default_for(Compositor::Hyprland), None, false);
+                linux.type_text("Hi").await?;
+                assert_eq!(
+                    wayland_packets()?,
+                    [
+                        json!({"op":"press","code":35,"mods":1}),
+                        json!({"op":"press","code":23,"mods":0}),
+                    ]
+                );
+
+                // Even with an XWayland window underneath, a running layer-shell launcher
+                // must be targeted directly so both ASCII and Cyrillic go to freefall-wayland.
+                fs::remove_file("packets")?;
+                fs::remove_file("calls")?;
+                linux.launcher = Some(command(std::env::var("SLEEP")?).arg("10").spawn()?);
+                let target = linux.text_target().await?;
+                assert_eq!(target, Some(HyprlandTarget::Launcher));
+                linux.type_text("Пр\n").await?;
+                assert_eq!(
+                    wayland_packets()?,
+                    [
+                        json!({"op":"press","code":34,"mods":129}),
+                        json!({"op":"press","code":35,"mods":128}),
+                        json!({"op":"press","code":28,"mods":0}),
+                    ]
+                );
+                let calls = fs::read_to_string("calls").unwrap_or_default();
+                assert!(
+                    !calls.contains("activewindow"),
+                    "launcher text must not inspect underlying window: {calls}"
+                );
+
+                let mut child = linux.launcher.take().unwrap();
+                child.kill().await?;
+                linux.launcher = Some(child);
+                let err = linux
+                    .check_target(&HyprlandTarget::Launcher)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.to_string(), "Launcher closed during text input");
+                assert!(linux.launcher.is_none());
+                linux.reset().await?;
                 Ok(())
             },
         )
